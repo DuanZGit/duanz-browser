@@ -1,0 +1,4 @@
+#!/bin/bash
+# browser-use 用的 Chromium 入口：没有 user namespace sandbox 的机器上 browser-use 的自动检测不生效，
+# 显式补 --no-sandbox（走 chromium 包装，顺带动态取最新版本目录）。
+exec "${BROWSER_CHROMIUM:-$HOME/.local/bin/chromium}" "$@"

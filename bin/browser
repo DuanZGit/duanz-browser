@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# browser — 本机浏览器统一入口：一个命令，内部选内核 / 套 2G 上限 / 找对 profile。
+#
+#   browser read URL... [--json] [--jobs N] [--wait MS] [--engine lp|chrome]
+#        网页正文（lightpanda 常驻内核，正文就绪即返回；风控/空输出回落 Chrome 无头）
+#   browser render URL [--allow-private]
+#        JS 渲染取正文（render.mjs 的 renderPage，输出单行 JSON）
+#   browser shot URL OUT.png [--full] [--wait MS]
+#        整页/视口截图（Playwright 无头，正文就绪就拍，最多等 --wait，默认 1200）
+#   browser use [--help]        （无参数时从 stdin 读 Python）
+#        交互式：点击/填表/登录态（browser-use，持久 profile）
+#   browser notes get|list|save ...        站点经验笔记（browser-learnings）
+#   browser info               内核版本、profile、上限、笔记数
+#   browser cap CMD...         给任意命令套 2G 内存上限（等价 browser-cap）
+#
+# read/render/shot 走常驻 browser-worker（握着 playwright，空闲 120s 自退）；所有浏览器
+# 进程都在 MemoryMax=2G 的 systemd 单元里（lightpanda-serve / browser-worker），内核
+# 只有一份 Playwright Chromium；profile 只有一份
+# ~/.config/browser-harness/runtime/bu-default-chromium.chromium。
+set -uo pipefail
+
+BIN="$HOME/.pi/agent/bin"
+LOCAL="$HOME/.local/bin"
+CAP="$LOCAL/browser-cap"
+MS="$HOME/.cache/ms-playwright"
+PROFILE="$HOME/.config/browser-harness/runtime/bu-default-chromium.chromium"
+NOTES="$HOME/.pi/agent/browser-learnings/notes.mjs"
+WORKER="http://127.0.0.1:8797"
+
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; }
+
+latest_chromium() {
+  ls -d "$MS"/chromium-*/chrome-linux64 2>/dev/null | sort -V | tail -1
+}
+
+# 常驻 worker 不在就 systemctl 拉起（冷起 ~0.7s，空闲 120s 自己退）
+worker_up() { curl -s -m 0.4 -o /dev/null "$WORKER/health" 2>/dev/null; }
+ensure_worker() {
+  worker_up && return 0
+  systemctl --user start browser-worker.service 2>/dev/null
+  for _ in $(seq 1 120); do
+    worker_up && return 0
+    sleep 0.05
+  done
+  echo "browser: browser-worker 起不来（看 systemctl --user status browser-worker）" >&2
+  return 1
+}
+worker_post() {  # $1=路径 $2=JSON 请求体
+  ensure_worker || exit 1
+  local out
+  out=$(curl -s -m 300 -X POST "$WORKER$1" -H 'content-type: application/json' -d "$2")
+  [ -z "$out" ] && { echo "browser: worker 没回内容" >&2; exit 1; }
+  printf '%s' "$out"
+}
+
+cmd="${1:-}"; [ $# -gt 0 ] && shift
+case "$cmd" in
+  read)
+    [ $# -eq 0 ] && { usage; exit 2; }
+    urls=(); json=0; jobs=4; wait=1500; engine=""; fallback=true; file=""
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --json) json=1; shift ;;
+        --jobs) jobs="${2:-4}"; shift 2 ;;
+        --wait) wait="${2:-1500}"; shift 2 ;;
+        --engine) engine="${2:-}"; shift 2 ;;
+        --no-fallback) fallback=false; shift ;;
+        --file) file="${2:-}"; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        --) shift; while [ $# -gt 0 ]; do urls+=("$1"); shift; done ;;
+        -*) echo "browser read: 未知参数 $1" >&2; exit 2 ;;
+        *) urls+=("$1"); shift ;;
+      esac
+    done
+    if [ -n "$file" ]; then
+      while IFS= read -r line; do
+        case "$line" in ""|\#*) continue ;; esac
+        urls+=("$line")
+      done < "$file"
+    fi
+    [ ${#urls[@]} -eq 0 ] && { echo "用法: browser read [--json] [--jobs N] [--wait MS] [--engine lp|chrome] URL..." >&2; exit 2; }
+    case "$jobs" in ''|*[!0-9]*) jobs=4 ;; esac
+    case "$wait" in ''|*[!0-9]*) wait=1500 ;; esac
+    urls_json=$(jq -c -n --args '$ARGS.positional' "${urls[@]}")
+    payload=$(jq -c -n --argjson urls "$urls_json" --argjson jobs "$jobs" --argjson wait "$wait" \
+      --arg engine "$engine" --argjson fallback "$fallback" \
+      '{urls:$urls, jobs:$jobs, wait:$wait, engine:$engine, fallback:$fallback}')
+    res=$(worker_post /read "$payload") || exit 1
+    if [ "$json" = 1 ]; then
+      printf '%s' "$res" | jq -c '.results[] | {url, engine, ok, chars, ms, note, trail, text}'
+    else
+      printf '%s' "$res" | jq -r '.results[] | "===== \(.url)\n[\(.engine)\(if (.trail // "") != "" then " ← " + .trail else "" end)] \(.chars) chars / \(.ms)ms / \(.note)\n\(.text)"'
+    fi
+    ;;
+  render)
+    [ $# -eq 0 ] && { usage; exit 2; }
+    url=""; allow_private=false
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --allow-private) allow_private=true; shift ;;
+        -*) echo "browser render: 未知参数 $1" >&2; exit 2 ;;
+        *) url="$1"; shift ;;
+      esac
+    done
+    [ -z "$url" ] && { echo "用法: browser render URL [--allow-private]" >&2; exit 2; }
+    payload=$(jq -c -n --arg url "$url" --argjson ap "$allow_private" '{url:$url, allowPrivate:$ap}')
+    worker_post /render "$payload"
+    echo
+    ;;
+  shot)
+    url=""; out=""; full=false; wait=1200
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --full) full=true; shift ;;
+        --wait) wait="${2:-1200}"; shift 2 ;;
+        -*) echo "browser shot: 未知参数 $1" >&2; exit 2 ;;
+        *) if [ -z "$url" ]; then url="$1"; elif [ -z "$out" ]; then out="$1"; fi; shift ;;
+      esac
+    done
+    [ -z "$url" ] || [ -z "$out" ] && { echo "用法: browser shot URL OUT.png [--full] [--wait MS]" >&2; exit 2; }
+    case "$wait" in ''|*[!0-9]*) wait=1200 ;; esac
+    out_abs=$(realpath -m -- "$out")
+    payload=$(jq -c -n --arg url "$url" --arg out "$out_abs" --argjson full "$full" --argjson wait "$wait" '{url:$url, out:$out, full:$full, wait:$wait}')
+    res=$(worker_post /shot "$payload") || exit 1
+    if printf '%s' "$res" | jq -e '.ok' >/dev/null; then
+      printf '%s' "$res" | jq -r --arg o "$out" '"saved \($o) (\(.bytes) bytes, \(.ms)ms)"'
+    else
+      printf '%s' "$res" | jq -r '"browser shot 失败: \(.err)"' >&2; exit 1
+    fi
+    ;;
+  use)
+    exec "$LOCAL/browser-use" "$@"
+    ;;
+  notes)
+    exec node "$NOTES" "$@"
+    ;;
+  cap)
+    [ $# -eq 0 ] && { usage; exit 2; }
+    exec "$CAP" "$@"
+    ;;
+  info)
+    d=$(latest_chromium)
+    echo "内核: ${d:-（没找到）}"
+    [ -n "$d" ] && echo "版本: $("$d/chrome" --no-sandbox --version 2>/dev/null)"
+    echo "构建: $(ls -d "$MS"/*/ 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' ')"
+    echo "常驻: lightpanda-serve $(systemctl --user is-active lightpanda-serve.service) / browser-worker $(systemctl --user is-active browser-worker.service)"
+    echo "上限: MemoryMax=2G（systemd 单元 + browser-cap）"
+    echo "profile: $PROFILE（$(du -sh "$PROFILE" 2>/dev/null | cut -f1)）"
+    echo "笔记: seed $(ls "$HOME/.pi/agent/browser-learnings/seed" 2>/dev/null | wc -l) 篇 / local $(ls "$HOME/.pi/agent/browser-learnings/local" 2>/dev/null | wc -l) 篇"
+    ;;
+  ""|-h|--help|help)
+    usage
+    ;;
+  *)
+    echo "browser: 未知子命令 $cmd（browser --help 看用法）" >&2
+    exit 2
+    ;;
+esac

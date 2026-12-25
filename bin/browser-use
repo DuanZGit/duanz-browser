@@ -1,0 +1,4 @@
+#!/bin/bash
+# browser-use 的包装：显式指定带 --no-sandbox 的 Chromium，整条命令跑在 browser-cap 的 2G scope 里。
+exec "${HOME}/.local/bin/browser-cap" env BH_CHROME_PATH="${HOME}/.local/bin/chrome-headless-nosandbox" \
+  "${HOME}/.local/share/uv/tools/browser-use/bin/browser-use" "$@"

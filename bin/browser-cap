@@ -1,0 +1,6 @@
+#!/bin/bash
+# 浏览器任务 2G 内存上限：systemd-run 开临时 scope 并设 MemoryMax。
+# 必须清掉 DBUS_SESSION_BUS_ADDRESS：Chromium 启动时会通过 D-Bus 把自己移进
+# app-org.chromium.Chromium-*.scope，否则会逃出这个 2G 的 scope。
+exec systemd-run --user --scope --quiet -p MemoryMax=2G \
+  env -u DBUS_SESSION_BUS_ADDRESS "$@"

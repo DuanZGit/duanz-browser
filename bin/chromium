@@ -1,0 +1,10 @@
+#!/bin/sh
+# Playwright 的 Chrome for Testing。没有 user namespace sandbox 的机器（容器 / 虚机）必须带 --no-sandbox。
+# 目录名带版本号，Playwright 升级后会变，所以取缓存里最新的 chromium-*。
+CACHE="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
+dir=$(ls -d "$CACHE"/chromium-*/chrome-linux64 2>/dev/null | sort -V | tail -1)
+if [ ! -x "$dir/chrome" ]; then
+  echo "chromium: 没找到 Playwright 的 chrome（在 $CACHE/chromium-*/ 下）" >&2
+  exit 127
+fi
+exec "$dir/chrome" --no-sandbox --disable-dev-shm-usage "$@"

@@ -1,0 +1,14 @@
+[Unit]
+Description=browser-worker — 浏览器栈常驻进程（握着 playwright，按需起，空闲 120s 自退）
+After=network.target lightpanda-serve.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/node %h/.pi/agent/bin/browser-worker.mjs
+Restart=no
+# 浏览器进程一律 2G 上限：本进程起的 chromium 子进程继承同一 cgroup
+MemoryMax=2G
+MemoryHigh=1500M
+
+[Install]
+WantedBy=default.target

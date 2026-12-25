@@ -1,0 +1,16 @@
+[Unit]
+Description=Lightpanda serve (CDP) — 浏览器栈的常驻轻量内核
+Documentation=https://lightpanda.io
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/lightpanda serve --port 9223 --host 127.0.0.1 --log-level warn
+Restart=on-failure
+RestartSec=2
+# 浏览器进程一律 2G 上限（隐式不变量：所有浏览器内核都在 MemoryMax=2G 的 cgroup 里）
+MemoryMax=2G
+MemoryHigh=1500M
+
+[Install]
+WantedBy=default.target
