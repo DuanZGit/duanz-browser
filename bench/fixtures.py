@@ -10,10 +10,14 @@
 """
 import http.server, socketserver, sys
 
-PARA = "这是一段用于性能夹具的正文，讲的是页面渲染完成之后文本应当出现的位置。" * 3
+PARA = "这是一段用于性能夹具的正文，讲的是页面渲染完成之后文本应当出现的位置。"
+
+def paras(n=12):
+    # 每段加编号，避免正文抽取把重复段落去重后字符不足
+    return "".join(f"<p>{PARA}（第{i + 1}段）{PARA}{PARA}</p>" for i in range(n))
 
 def article(extra=""):
-    body = "".join(f"<p>{PARA}</p>" for _ in range(12))
+    body = paras(12)
     return f"<!doctype html><html><head><meta charset='utf-8'><title>夹具</title></head><body><article><h1>夹具文章</h1>{body}{extra}</article></body></html>"
 
 JS_PAGE = """<!doctype html><html><head><meta charset='utf-8'></head><body><div id=c>loading</div>
@@ -23,7 +27,7 @@ SLOW_PAGE = """<!doctype html><html><head><meta charset='utf-8'></head><body><di
 <script>setTimeout(function(){document.getElementById('c').innerText=%r;},800)</script></body></html>"""
 
 NOSCRIPT_PAGE = """<!doctype html><html><head><meta charset='utf-8'></head><body><noscript>var FAKE_JS_MARKER = "%s";</noscript><article>%s</article></body></html>""" % (
-    "x" * 200, "".join(f"<p>{PARA}</p>" for _ in range(6)))
+    "x" * 200, paras(6))
 
 IFRAME_PAGE = """<!doctype html><html><head><meta charset='utf-8'></head><body><div>请稍候</div><iframe src="/iframe-body"></iframe></body></html>"""
 IFRAME_BODY = article()
@@ -35,7 +39,7 @@ SHADOW_PAGE = """<!doctype html><html><head><meta charset='utf-8'></head><body><
 <script>
 const r = document.getElementById('host').attachShadow({mode:'open'});
 r.innerHTML = '<article>' + %s + '</article>';
-</script></body></html>""" % repr("".join(f"<p>{PARA}</p>" for _ in range(12)))
+</script></body></html>""" % repr(paras(12))
 
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -50,8 +54,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path.split("?")[0]
         if p == "/static": self.send(200, article())
-        elif p == "/js": self.send(200, JS_PAGE % "".join(f"<p>{PARA}</p>" for _ in range(12)))
-        elif p == "/slow": self.send(200, SLOW_PAGE % "".join(f"<p>{PARA}</p>" for _ in range(12)))
+        elif p == "/js": self.send(200, JS_PAGE % paras(12))
+        elif p == "/slow": self.send(200, SLOW_PAGE % paras(12))
         elif p == "/blank": self.send(200, "<!doctype html><html><body><div>请完成验证</div></body></html>")
         elif p == "/noscript": self.send(200, NOSCRIPT_PAGE)
         elif p == "/iframe": self.send(200, IFRAME_PAGE)
@@ -59,6 +63,7 @@ class H(http.server.BaseHTTPRequestHandler):
         elif p == "/codeframe": self.send(200, CODE_FRAME_PAGE)
         elif p == "/codeframe-body": self.send(200, CODE_FRAME_BODY)
         elif p == "/shadow": self.send(200, SHADOW_PAGE)
+        elif p == "/cf": self.send(200, "<!doctype html><html><body><article><p>Performing security verification</p>" + paras(6) + "</article></body></html>")
         elif p == "/404": self.send(404, article())
         elif p == "/pdf": self.send(200, b"%PDF-1.4\n%fake pdf body\n", "application/pdf")
         elif p == "/redir-file":

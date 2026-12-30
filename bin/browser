@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # browser — 本机浏览器统一入口（内核选择 / 2G 上限 / profile 都在内部处理）
 #
-#   browser read URL... [--json] [--jobs N] [--wait MS] [--engine lp|chrome] [--no-fallback] [--file F]
+#   browser read URL... [--json] [--jobs N] [--wait MS] [--engine http|lp|chrome] [--no-fallback] [--file F]
 #   browser render URL [--allow-private]        JS 渲染取正文（render.mjs，单行 JSON）
 #   browser shot URL OUT.png [--full] [--wait MS]     整页/视口截图（正文就绪就拍）
 #   browser use [--help]                        交互式点击/填表/登录态（browser-use，持久 profile）
@@ -9,8 +9,8 @@
 #   browser info                                内核版本、profile、上限、笔记数
 #   browser cap CMD...                          给任意命令套 2G 内存上限
 #
-# read/render/shot 走常驻 browser-worker（空闲 120s 自退）；所有浏览器进程都在 MemoryMax=2G 的
-# systemd 单元里（lightpanda-serve / browser-worker），内核与 profile 各只有一份。
+# read 默认链 http（curl_cffi+trafilatura）→ lp → chrome；render/shot 走常驻 browser-worker（空闲 120s 自退）；
+# 浏览器进程都在 MemoryMax=2G 的单元里（lightpanda-serve / browser-worker），HTTP 档 512M，内核与 profile 各一份。
 set -uo pipefail
 LOCAL="$HOME/.local/bin"; CAP="$LOCAL/browser-cap"; NOTES="$HOME/.pi/agent/browser-learnings/notes.mjs"
 MS="${PLAYWRIGHT_BROWSERS_PATH:-$HOME/.cache/ms-playwright}"
@@ -48,7 +48,7 @@ case "$cmd" in
       esac
     done
     if [ -n "$file" ]; then while IFS= read -r line; do case "$line" in ""|\#*) continue ;; esac; urls+=("$line"); done < "$file"; fi
-    [ ${#urls[@]} -eq 0 ] && die "用法: browser read [--json] [--jobs N] [--wait MS] [--engine lp|chrome] URL..."
+    [ ${#urls[@]} -eq 0 ] && die "用法: browser read [--json] [--jobs N] [--wait MS] [--engine http|lp|chrome] URL..."
     jobs=$(int_or "$jobs" 4); wait=$(int_or "$wait" 1500)
     res=$(worker_post /read "$(jq -cn --argjson jobs "$jobs" --argjson wait "$wait" --arg engine "$engine" --argjson fallback "$fallback" \
       --args '{urls:$ARGS.positional, jobs:$jobs, wait:$wait, engine:$engine, fallback:$fallback}' "${urls[@]}")") || exit 1
@@ -83,8 +83,8 @@ case "$cmd" in
     echo "内核: ${d:-（没找到）}"
     [ -n "$d" ] && echo "版本: $("$d/chrome" --no-sandbox --version 2>/dev/null)"
     echo "构建: $(ls -d "$MS"/*/ 2>/dev/null | xargs -n1 basename 2>/dev/null | tr '\n' ' ')"
-    echo "常驻: lightpanda-serve $(systemctl --user is-active lightpanda-serve.service) / browser-worker $(systemctl --user is-active browser-worker.service)"
-    echo "上限: MemoryMax=2G（systemd 单元 + browser-cap）"
+    echo "常驻: lightpanda-serve $(systemctl --user is-active lightpanda-serve.service) / browser-worker $(systemctl --user is-active browser-worker.service) / browser-http $(systemctl --user is-active browser-http.service)"
+    echo "上限: MemoryMax=2G（浏览器单元 + browser-cap）/ HTTP 档 512M"
     echo "profile: $PROFILE（$(du -sh "$PROFILE" 2>/dev/null | cut -f1)）"
     echo "笔记: seed $(ls "$HOME/.pi/agent/browser-learnings/seed" 2>/dev/null | wc -l) 篇 / local $(ls "$HOME/.pi/agent/browser-learnings/local" 2>/dev/null | wc -l) 篇"
     ;;

@@ -39,17 +39,36 @@ for (let i = 0; i < 100; i++) {
   await sleep(50);
 }
 
-await test("read 静态页：lp 内核、ok、正文进 text", () => {
+await test("read 静态页：http 轻量档、ok、正文进 text", () => {
   const [r] = readJson(`${BASE}/static`);
   assert.equal(r.ok, true, r.note);
-  assert.equal(r.engine, "lp");
+  assert.equal(r.engine, "http");
   assert.ok(r.chars > 2000, `chars=${r.chars}`);
   assert.match(r.text, /夹具文章/);
 });
-await test("read JS 回填页：等正文出现", () => {
+await test("read --engine lp 静态页：Lightpanda 通道仍可用", () => {
+  const [r] = readJson(`${BASE}/static`, ["--engine", "lp"]);
+  assert.equal(r.ok, true, r.note);
+  assert.equal(r.engine, "lp");
+  assert.match(r.text, /夹具文章/);
+});
+await test("read JS 回填页：http 不足 → 回落 lp 等正文出现", () => {
   const [r] = readJson(`${BASE}/js`, ["--wait", "2000"]);
   assert.equal(r.ok, true, r.note);
+  assert.equal(r.engine, "lp");
+  assert.match(r.trail, /^http:/);
   assert.match(r.text, /夹具文章|这是一段用于性能夹具/);
+});
+await test("read --engine http 强制轻量档", () => {
+  const [r] = readJson(`${BASE}/static`, ["--engine", "http"]);
+  assert.equal(r.engine, "http");
+  assert.equal(r.ok, true, r.note);
+});
+await test("read --engine http 云盾验证页判风控页", () => {
+  const [r] = readJson(`${BASE}/cf`, ["--engine", "http"]);
+  assert.equal(r.engine, "http");
+  assert.equal(r.ok, false);
+  assert.equal(r.note, "风控页");
 });
 await test("read --file 批量清单", () => {
   const f = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "urls-")), "urls.txt");
@@ -156,10 +175,12 @@ await test("I1 browser-worker 单元 MemoryMax=2G 且 worker 在跑", () => {
 await test("I8/I2 安装态与仓库一致，旧 chrome-headless-nosandbox 已删", () => {
   const pairs = [
     ["bin/browser", ".pi/agent/bin/browser"], ["bin/browser-worker.mjs", ".pi/agent/bin/browser-worker.mjs"],
+    ["bin/browser-httpd.py", ".pi/agent/bin/browser-httpd.py"],
     ["bin/browser-cap", ".local/bin/browser-cap"], ["bin/chromium", ".local/bin/chromium"],
     ["bin/browser-use", ".local/bin/browser-use"], ["bin/browser-use-idle-reaper", ".local/bin/browser-use-idle-reaper"],
     ["notes/notes.mjs", ".pi/agent/browser-learnings/notes.mjs"],
     ["systemd/browser-worker.service", ".config/systemd/user/browser-worker.service"],
+    ["systemd/browser-http.service", ".config/systemd/user/browser-http.service"],
     ["systemd/lightpanda-serve.service", ".config/systemd/user/lightpanda-serve.service"],
     ["systemd/browser-use-idle-reaper.service", ".config/systemd/user/browser-use-idle-reaper.service"],
     ["systemd/browser-use-idle-reaper.timer", ".config/systemd/user/browser-use-idle-reaper.timer"],
@@ -171,6 +192,14 @@ await test("I8/I2 安装态与仓库一致，旧 chrome-headless-nosandbox 已�
 await test("I9 idle reaper timer active", () => {
   const r = spawnSync("systemctl", ["--user", "is-active", "browser-use-idle-reaper.timer"], { encoding: "utf8" });
   assert.equal(r.stdout.trim(), "active");
+});
+await test("HTTP 档：单元 512M 上限、在跑、依赖可 import", () => {
+  const show = spawnSync("systemctl", ["--user", "show", "browser-http.service", "-p", "MemoryMax", "-p", "ActiveState"], { encoding: "utf8" }).stdout;
+  assert.match(show, /MemoryMax=536870912/);
+  assert.match(show, /ActiveState=active/);
+  const py = path.join(HOME, ".local/share/browser-http/venv/bin/python");
+  const r = spawnSync(py, ["-c", "import curl_cffi, trafilatura"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
 });
 await test("browser info 能跑（内核/profile/上限）", () => {
   const r = run(["info"]);

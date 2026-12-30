@@ -1,0 +1,15 @@
+[Unit]
+Description=browser-http — 浏览器栈轻量 HTTP 档（curl_cffi + trafilatura，按需起，空闲 120s 自退）
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/share/browser-http/venv/bin/python %h/.pi/agent/bin/browser-httpd.py
+Environment=BROWSER_HTTP_PORT=8798
+Restart=no
+# 实测重页批处理峰值 ~254MB；给 512M 上限，超了只杀本进程，read 自动回落 lp/chrome
+MemoryMax=512M
+MemoryHigh=400M
+
+[Install]
+WantedBy=default.target

@@ -23,6 +23,11 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 // ── I5 判据：风控页 / 内容不足 / ok ──
 test("I5 verdict 空文本=内容不足", () => assert.equal(verdict(""), "内容不足"));
 test("I5 verdict 风控标记=风控页", () => assert.equal(verdict("请完成验证"), "风控页"));
+test("I5 verdict 云盾/环境异常标记=风控页", () => {
+  assert.equal(verdict("环境异常\n当前环境异常，完成验证后即可继续访问。"), "风控页");
+  assert.equal(verdict("Performing security verification"), "风控页");
+  assert.equal(verdict("Additional Verification Required"), "风控页");
+});
 test("I5 verdict 风控标记只在正文开头 3000 字内判", () => {
   assert.equal(verdict("正".repeat(3000) + "请完成验证"), "ok");
 });
@@ -127,9 +132,21 @@ test("I1 browser-cap 清 DBUS 且带 MemoryMax=2G", () => {
 });
 test("I1 systemd 单元有 2G 上限", () => {
   for (const u of ["systemd/browser-worker.service", "systemd/lightpanda-serve.service"]) assert.match(read(u), /MemoryMax=2G/, u);
+  assert.match(read("systemd/browser-http.service"), /MemoryMax=512M/);
+});
+test("I5 两个 verdict 实现的标记词一致", () => {
+  for (const f of ["bin/browser-worker.mjs", "bin/browser-httpd.py"])
+    for (const m of ["百度安全验证", "环境异常", "Performing security verification", "Additional Verification Required"])
+      assert.ok(read(f).includes(m), `${f} 缺标记 ${m}`);
+});
+test("install.sh 装 HTTP 档（脚本/单元/依赖）", () => {
+  const t = read("install.sh");
+  assert.match(t, /browser-httpd\.py/);
+  assert.match(t, /browser-http\.service/);
+  assert.match(t, /requirements-http\.txt/);
 });
 test("I2 源码不写死 chromium-<版本>", () => {
-  const files = fs.readdirSync(path.join(ROOT, "bin")).map((f) => path.join(ROOT, "bin", f)).concat([path.join(ROOT, "notes/notes.mjs"), RENDER_MJS]);
+  const files = fs.readdirSync(path.join(ROOT, "bin")).map((f) => path.join(ROOT, "bin", f)).filter((f) => fs.statSync(f).isFile()).concat([path.join(ROOT, "notes/notes.mjs"), RENDER_MJS]);
   for (const f of files) assert.doesNotMatch(fs.readFileSync(f, "utf8"), /chromium-\d+/, f);
 });
 test("I2 不再有 chrome-headless-nosandbox", () => {

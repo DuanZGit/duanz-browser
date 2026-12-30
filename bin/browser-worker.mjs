@@ -13,13 +13,14 @@ import { pathToFileURL } from "node:url";
 enableCompileCache?.();
 const isMain = !!process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url;
 const PORT = Number(process.env.BROWSER_WORKER_PORT || 8797), LP_PORT = Number(process.env.BROWSER_LP_PORT || 9223);
+const HTTP_PORT = Number(process.env.BROWSER_HTTP_PORT || 8798);
 const IDLE_MS = Number(process.env.BROWSER_WORKER_IDLE_MS || 120_000), LAUNCH = { headless: true, args: ["--no-sandbox"] };
 const RENDER_MJS = process.env.BROWSER_RENDER_MJS || join(homedir(), "projects", "d-reach", "plugin", "scripts", "render.mjs");
 const PW_CANDIDATES = ["playwright", join(homedir(), ".npm-global", "lib", "node_modules", "playwright", "index.mjs")];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms)), errStr = (e) => `出错:${e?.message ?? e}`.slice(0, 80);
 
 // 判据（I5）：风控页标记在正文开头 3000 字内 → 风控页；去掉空白/数字/标点/符号后 <200 字 → 内容不足
-const MARKERS = /百度安全验证|安全验证|安全限制|请求存在异常|暂时限制本次访问|IP at risk|访问过于频繁|请输入验证码|请完成验证|Just a moment|Verify you are human|Access Denied|拒绝访问|40362|unusual traffic/;
+const MARKERS = /百度安全验证|安全验证|安全限制|请求存在异常|暂时限制本次访问|IP at risk|访问过于频繁|请输入验证码|请完成验证|Just a moment|Verify you are human|Access Denied|拒绝访问|40362|unusual traffic|环境异常|Performing security verification|Additional Verification Required/;
 export function verdict(text) {
   if (!text) return "内容不足";
   if (MARKERS.test(text.slice(0, 3000))) return "风控页";
@@ -54,6 +55,36 @@ async function ensureLp() {
   lpBrowser = await chromium.connectOverCDP(`http://127.0.0.1:${LP_PORT}`);
   lpBrowser.on?.("disconnected", () => (lpBrowser = null));
   return lpBrowser;
+}
+
+// 轻量 HTTP 档（browser-http.service，127.0.0.1:8798）：curl_cffi + trafilatura，空闲 120s 自退
+const httpReady = () => fetch(`http://127.0.0.1:${HTTP_PORT}/health`, { signal: AbortSignal.timeout(300) }).then((r) => r.ok, () => false);
+async function ensureHttp() {
+  if (await httpReady()) return true;
+  const started = await new Promise((resolve) => execFile("systemctl", ["--user", "start", "browser-http.service"], { timeout: 5000 }, (err) => resolve(!err)));
+  if (!started) return false;
+  for (const deadline = Date.now() + 4000; !(await httpReady());) {
+    if (Date.now() > deadline) return false;
+    await sleep(60);
+  }
+  return true;
+}
+async function httpRead(urls, jobs) {
+  const fail = (note) => urls.map((url) => ({ url, engine: "http", ok: false, note, chars: 0, ms: 0, text: "" }));
+  if (!(await ensureHttp())) return fail("出错:http 服务不可用");
+  try {
+    const r = await fetch(`http://127.0.0.1:${HTTP_PORT}/read`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ urls, jobs, timeout: 20 }),
+      signal: AbortSignal.timeout(300_000),
+    });
+    if (!r.ok) return fail(`出错:HTTP ${r.status}`);
+    const j = await r.json();
+    return urls.map((url, k) => {
+      const x = j.results?.[k] ?? {};
+      return { url, engine: "http", ok: !!x.ok, note: x.note || "内容不足", chars: x.chars || 0, ms: x.ms || 0, text: x.text || "" };
+    });
+  } catch (e) { return fail(errStr(e)); }
 }
 
 // 轮询到正文就绪：每 30ms 看 innerText 是否过判据，超时即止
@@ -111,22 +142,44 @@ export async function handleRead(body) {
   const urls = Array.isArray(body.urls) ? body.urls.filter(Boolean) : [];
   const wait = Number(body.wait) > 0 ? Number(body.wait) : 1500, jobs = Math.max(1, Number(body.jobs) || 4), engine = body.engine || "";
   if (!urls.length) return { results: [] };
-  const out = new Array(urls.length);
-  if (engine !== "chrome") {
-    const browser = await ensureLp();
+  const out = new Array(urls.length), prevs = urls.map(() => []);
+  const setOut = (k, r) => {
+    const trail = prevs[k].map((p) => `${p.engine}:${p.note}`).join(" → ");
+    out[k] = { ...r, url: urls[k], trail, ms: r.ms + prevs[k].reduce((s, p) => s + p.ms, 0) };
+  };
+  const advance = (k, r) => prevs[k].push({ engine: r.engine, note: r.note, ms: r.ms });
+  const all = urls.map((_, k) => k);
+  const runLp = async (ks) => {
+    const browser = await ensureLp(), res = new Array(ks.length);
     let i = 0;
-    const worker = async () => { while (i < urls.length) { const k = i++; out[k] = { ...(await lpRead(browser, urls[k], wait)), url: urls[k] }; } };
-    await Promise.all(Array.from({ length: Math.min(jobs, urls.length) }, worker));
-  }
-  // engine=chrome 强制 Chrome；lp 结果 !ok 且未关 fallback 才回落（风控/空输出不重复打 lp）
-  if (engine === "chrome" || (engine !== "lp" && body.fallback !== false)) {
-    const need = urls.map((_, k) => k).filter((k) => engine === "chrome" || !out[k]?.ok);
-    if (need.length) {
-      const res = await chromeRead(need.map((k) => urls[k]), wait, Math.min(jobs, 3));
-      need.forEach((k, j) => {
-        const prev = out[k];
-        out[k] = { ...res[j], url: urls[k], trail: prev ? `lp:${prev.note} → chrome` : "", ms: res[j].ms + (prev?.ms ?? 0) };
+    const worker = async () => { while (i < ks.length) { const j = i++; res[j] = await lpRead(browser, urls[ks[j]], wait); } };
+    await Promise.all(Array.from({ length: Math.min(jobs, ks.length) }, worker));
+    return res;
+  };
+  const runChrome = (ks) => chromeRead(ks.map((k) => urls[k]), wait, Math.min(jobs, 3));
+  if (engine === "http") {
+    (await httpRead(urls, jobs)).forEach((r, k) => setOut(k, r));
+  } else if (engine === "lp") {
+    (await runLp(all)).forEach((r, k) => setOut(k, r));
+  } else if (engine === "chrome") {
+    (await runChrome(all)).forEach((r, k) => setOut(k, r));
+  } else {
+    // 默认链：http（curl_cffi+trafilatura）→ lp → chrome；--no-fallback 只停掉最后的 chrome
+    const hres = await httpRead(urls, jobs);
+    hres.forEach((r, k) => setOut(k, r));
+    let pending = all.filter((k) => !hres[k].ok);
+    if (pending.length) {
+      pending.forEach((k) => advance(k, hres[k]));
+      const lres = await runLp(pending), next = [];
+      pending.forEach((k, j) => {
+        setOut(k, lres[j]);
+        if (!lres[j].ok) { advance(k, lres[j]); next.push(k); }
       });
+      pending = next;
+    }
+    if (pending.length && body.fallback !== false) {
+      const cres = await runChrome(pending);
+      pending.forEach((k, j) => setOut(k, cres[j]));
     }
   }
   return { results: out.map((r) => ({ url: r.url, engine: r.engine, ok: !!r.ok, note: r.note, chars: r.chars, ms: r.ms, trail: r.trail || "", text: r.text })) };
