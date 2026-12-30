@@ -1,0 +1,9 @@
+[Unit]
+Description=每分钟检查一次 browser-use 是否空闲
+
+[Timer]
+OnCalendar=minutely
+Unit=browser-use-idle-reaper.service
+
+[Install]
+WantedBy=timers.target

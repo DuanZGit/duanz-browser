@@ -1,0 +1,24 @@
+#!/bin/bash
+# 空闲回收 browser use 的 daemon + Chromium：browser-use 自身没有空闲超时（12-27 起挂过 2 天，占 1.9GB）。
+# 规则：run-*.scope 里有 browser_harness.daemon、没有客户端进程、且距上次 browser use 超过 IDLE_SECS → 停掉该 scope。
+# BROWSER_USE_CGROOT / BROWSER_USE_PROC 可覆盖（测试用假目录）。
+IDLE_SECS="${BROWSER_USE_IDLE_SECS:-900}"; STAMP="$HOME/.config/browser-harness/last-use"
+CGROOT="${BROWSER_USE_CGROOT:-/sys/fs/cgroup/user.slice/user-1000.slice/user@1000.service/app.slice}"; PROC="${BROWSER_USE_PROC:-/proc}"
+idle=$(( $(date +%s) - $(stat -c %Y "$STAMP" 2>/dev/null || echo 0) ))
+for scope_dir in "$CGROOT"/run-*.scope; do
+  [ -d "$scope_dir" ] || continue
+  procs=$(cat "$scope_dir/cgroup.procs" 2>/dev/null); [ -n "$procs" ] || continue
+  has_daemon=0; busy=0
+  while read -r p; do
+    [ -n "$p" ] || continue
+    case "$(tr '\0' ' ' < "$PROC/$p/cmdline" 2>/dev/null)" in
+      *browser_harness.daemon*) has_daemon=1 ;;
+      *chrome-linux64/chrome*|*chrome_crashpad_handler*) ;;
+      *) busy=1 ;;
+    esac
+  done <<< "$procs"
+  [ "$has_daemon" = 1 ] || continue
+  if [ "$busy" = 1 ]; then touch "$STAMP"; continue; fi
+  if [ "$idle" -ge "$IDLE_SECS" ]; then scope=$(basename "$scope_dir"); systemctl --user stop "$scope" && echo "$(date '+%F %T') stopped $scope idle=${idle}s"; fi
+done
+exit 0

@@ -15,19 +15,20 @@ install_one() { # install_one <src> <dst>
 
 install_one bin/browser "$HOME/.pi/agent/bin/browser"
 install_one bin/browser-worker.mjs "$HOME/.pi/agent/bin/browser-worker.mjs"
-for w in browser-cap chromium chrome-headless-nosandbox browser-use; do
-  install_one "bin/$w" "$HOME/.local/bin/$w"
-done
+for w in browser-cap chromium browser-use browser-use-idle-reaper; do install_one "bin/$w" "$HOME/.local/bin/$w"; done
+# 旧包装已删（写死 chromium-1259，I2 反例）
+rm -f "$HOME/.local/bin/chrome-headless-nosandbox"
 
 mkdir -p "$HOME/.config/systemd/user"
-cp -p systemd/lightpanda-serve.service systemd/browser-worker.service "$HOME/.config/systemd/user/"
+cp -p systemd/lightpanda-serve.service systemd/browser-worker.service systemd/browser-use-idle-reaper.service systemd/browser-use-idle-reaper.timer "$HOME/.config/systemd/user/"
 systemctl --user daemon-reload
+systemctl --user enable --now browser-use-idle-reaper.timer
 
 mkdir -p "$HOME/.pi/agent/browser-learnings"
 cp -p notes/notes.mjs notes/README.md "$HOME/.pi/agent/browser-learnings/"
 cp -rn notes/seed/. "$HOME/.pi/agent/browser-learnings/seed/" 2>/dev/null || true
 mkdir -p "$HOME/.pi/agent/browser-learnings/local"
 
-echo "装好了。两个 unit 都是按需拉起（disabled），第一次 browser read 会自己起："
+echo "装好了。browser-worker / lightpanda-serve 按需拉起（disabled），第一次 browser read 会自己起："
 echo "  browser info"
 echo "注意：render 子命令需要 d-reach 的 plugin/scripts/render.mjs，或用 BROWSER_RENDER_MJS 指路径。"

@@ -1,0 +1,6 @@
+[Unit]
+Description=browser-use 空闲回收：停掉空闲的 browser use scope（daemon + Chromium）
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/browser-use-idle-reaper
